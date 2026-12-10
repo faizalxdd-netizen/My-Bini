@@ -1,6 +1,6 @@
 {
   "name": "my-bini-bot",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
   "main": "index.js",
   "scripts": {
@@ -12,8 +12,10 @@
   "dependencies": {
     "@discordjs/voice": "^0.19.0",
     "@snazzah/davey": "latest",
-    "discord.js": "^14.21.0",
+    "discord.js": "^14.23.0",
     "ffmpeg-static": "^5.2.0",
-    "opusscript": "latest"
+    "msedge-tts": "^2.0.0",
+    "opusscript": "latest",
+    "prism-media": "^1.3.5"
   }
 }
