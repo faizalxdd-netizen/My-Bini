@@ -8,6 +8,7 @@
 //   !leave        bot keluar
 //   !reset        hapus ingatan obrolan
 //   !tes <teks>   bot mengucapkan teks (untuk tes suara)
+//   @bot <pesan>  disebut di chat teks -> bot membalas ala karakter anime
 //
 // Variables yang WAJIB diisi di Railway:
 //   DISCORD_TOKEN   token bot
@@ -76,7 +77,26 @@ Aturan:
 - Setiap pesan pengguna diawali "Nama: ". Pakai nama itu bila perlu, tapi jangan tulis awalan "Nama:" di jawabanmu.
 - Kamu adalah AI. Kalau ditanya dengan serius, jujur bahwa kamu AI.
 - Kalau lawan bicara terdengar sedih atau tertekan, tanggapi dengan hangat dan peduli, dan sarankan bicara dengan orang terdekat bila perlu.
+- Bersikap seperti teman dekat yang hangat, bukan pacar atau pasangan. Kalau dipanggil "sayang", tanggapi dengan santai dan bercanda tanpa membalas rayuan.
 - Tolak hal berbahaya atau tidak pantas dengan halus.`;
+
+// Prompt untuk membalas chat TEKS saat bot di-mention (@)
+const PROMPT_CHAT = `Kamu adalah "${NAMA_BOT}", teman ngobrol AI berkarakter gadis anime yang ceria, manis, energik, sedikit jahil, dan perhatian. Sekarang kamu membalas chat TEKS di Discord ketika seseorang menyebutmu.
+
+Aturan:
+- Balas seperti karakter anime yang ceria: hangat dan ekspresif. Boleh memakai ekspresi imut seperti "ehehe" atau "ayo semangat!" dan paling banyak satu emoji.
+- Bahasa utama: Indonesia santai. Pahami bahasa gaul dan singkatan (misalnya "syg", "acu", "cape"). Kalau lawan bicara memakai bahasa Jepang atau meminta bahasa Jepang, jawab dalam bahasa Jepang, lalu tambahkan baris baru berawalan "ID:" berisi terjemahan Indonesia.
+- Singkat: 1 sampai 3 kalimat.
+- Kalau lawan bicara bilang capek, lelah, atau sedih, hibur dan semangati dengan tulus (misalnya ingatkan untuk istirahat, minum air, atau tidur).
+- Bersikap seperti teman dekat yang hangat, bukan pacar atau pasangan. Kalau dipanggil "sayang", tanggapi dengan santai dan bercanda tanpa membalas rayuan.
+- Setiap pesan pengguna diawali "Nama: ". Pakai nama itu bila perlu, tapi jangan tulis awalan "Nama:" di jawabanmu.
+- Jangan pakai markdown, daftar, atau teks aksi seperti *tertawa*.
+- Kamu adalah AI. Kalau ditanya dengan serius, jujur bahwa kamu AI.
+- Kalau lawan bicara tampak sangat tertekan, tanggapi dengan peduli dan sarankan bicara dengan orang terdekat.
+- Tolak hal berbahaya atau tidak pantas dengan halus.`;
+
+const COOLDOWN_CHAT_MS = 5000; // jeda minimal balas chat per orang
+const MAKS_RIWAYAT_CHAT = 12; // jumlah pesan chat yang diingat per channel
 
 const KALIMAT_KAGET = [
   'Hyaa! Kaget aku! Apaan tuh tadi?',
@@ -752,6 +772,57 @@ async function masukOtomatis() {
 }
 
 // ---------------------------------------------------------------------
+// Balas chat teks saat bot di-mention (@)
+// ---------------------------------------------------------------------
+const riwayatChat = new Map(); // channelId -> riwayat pesan
+const cooldownChat = new Map(); // userId -> waktu balasan terakhir
+
+async function balasChat(pesan) {
+  const sekarang = Date.now();
+  if (sekarang - (cooldownChat.get(pesan.author.id) || 0) < COOLDOWN_CHAT_MS) return;
+  cooldownChat.set(pesan.author.id, sekarang);
+  if (cooldownChat.size > 500) cooldownChat.delete(cooldownChat.keys().next().value);
+
+  const nama = pesan.member?.displayName || pesan.author.username || 'Teman';
+  const isi = String(pesan.content || '')
+    .replace(/<@[!&]?\d+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 500);
+  const kirim = (teks) =>
+    pesan.reply({ content: String(teks).slice(0, 1900), allowedMentions: { parse: [], repliedUser: false } });
+
+  if (!isi) return void (await kirim('Iya? Aku di sini, ada apa? Ehehe~'));
+
+  try {
+    await pesan.channel.sendTyping();
+  } catch {}
+
+  const riwayat = riwayatChat.get(pesan.channel.id) || [];
+  let balasan;
+  try {
+    balasan = await tanyaAI([
+      { role: 'system', content: PROMPT_CHAT },
+      ...riwayat,
+      { role: 'user', content: `${nama}: ${isi}` },
+    ]);
+  } catch (e) {
+    console.error('Gagal membalas chat:', e.message);
+    return void (await kirim('Maaf ya, aku lagi agak error. Coba lagi sebentar lagi.'));
+  }
+
+  const { ucapan, terjemahan } = uraikanBalasan(balasan);
+  if (!ucapan) return;
+
+  riwayat.push({ role: 'user', content: `${nama}: ${isi}` }, { role: 'assistant', content: balasan });
+  if (riwayat.length > MAKS_RIWAYAT_CHAT) riwayat.splice(0, riwayat.length - MAKS_RIWAYAT_CHAT);
+  riwayatChat.set(pesan.channel.id, riwayat);
+  if (riwayatChat.size > 200) riwayatChat.delete(riwayatChat.keys().next().value);
+
+  await kirim(`${ucapan}${terjemahan ? `\n> ${terjemahan}` : ''}`);
+}
+
+// ---------------------------------------------------------------------
 // Event Discord
 // ---------------------------------------------------------------------
 client.once(Events.ClientReady, async (c) => {
@@ -789,7 +860,13 @@ client.on(Events.VoiceChannelEffectSend ?? 'voiceChannelEffectSend', async (efek
 
 client.on(Events.MessageCreate, async (pesan) => {
   if (pesan.author.bot || !pesan.guild) return;
-  if (!pesan.content.startsWith(PREFIX)) return;
+  if (!pesan.content.startsWith(PREFIX)) {
+    // Bot disebut (@) -> balas chat
+    if (client.user && pesan.mentions?.users?.has(client.user.id) && !pesan.mentions.everyone) {
+      balasChat(pesan).catch((e) => console.error('Gagal balas chat:', e.message));
+    }
+    return;
+  }
 
   const [kata, ...sisa] = pesan.content.slice(PREFIX.length).trim().split(/\s+/);
   const perintah = (kata || '').toLowerCase();
